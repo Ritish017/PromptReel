@@ -1,0 +1,39 @@
+name: BuildSift daily catalog
+on:
+  schedule:
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: buildsift-daily-catalog
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test buildsift/test.mjs
+      - name: Refresh catalog
+        id: refresh
+        continue-on-error: true
+        run: node buildsift/server.mjs refresh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BUILDSIFT_CACHE: buildsift/catalog.json
+      - name: Save successful observations
+        run: |
+          git add --ignore-missing --dry-run buildsift/catalog.json
+          if test -f buildsift/catalog.json; then
+            git add buildsift/catalog.json
+            if ! git diff --cached --quiet; then
+              git config user.name 'github-actions[bot]'
+              git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+              git commit -m 'Refresh BuildSift catalog'
+              git push
+            fi
+          fi
+      - if: steps.refresh.outcome == 'failure'
+        run: exit 1
+
