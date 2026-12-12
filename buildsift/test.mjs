@@ -53,8 +53,39 @@ test('real stdio process initializes, lists tools and returns trial winner',()=>
   assert.equal(proc.status,0,proc.stderr);
   const rows=proc.stdout.trim().split('\n').map(JSON.parse);
   assert.equal(rows[0].result.serverInfo.name,'BuildSift');
-  assert.equal(rows[1].result.tools.length,4);
+  assert.ok(rows[1].result.tools.some(tool=>tool.name==='assemble'));
   assert.equal(JSON.parse(rows[2].result.content[0].text).winner.name,'a/pass');
+});
+
+import {assemble} from './stack.mjs';
+test('assembly selects compatible runners over individual winners and explains blocked stages',()=>{
+  const component=(name,input,output,priority)=>({...trial(name,true,priority),input,output,fixture:'clip'});
+  const stages=[
+    {name:'transcribe',fixture:'clip',checks:['export'],trials:[
+      component('a/fast','wav','json',5),component('a/sub','wav','srt',2)]},
+    {name:'render',fixture:'clip',checks:['export'],trials:[component('b/render','srt','mp4',1)]}
+  ];
+  assert.equal(assemble(stages).plan.steps[0].name,'a/sub');
+  stages[0].trials[1].fixture='other';
+  assert.equal(assemble(stages).blockedAt,'render');
+  stages[0].trials[1].fixture='clip';
+  stages[1].trials[0].name='A/sub';
+  stages[1].trials[0].sha='2'.repeat(40);
+  assert.equal(assemble(stages).plan,null);
+});
+
+test('cold offline MCP search and inspection return pinned references with limitations',()=>{
+  const input=[['discover',{query:'reel caption export Telugu'}],['inspect',{name:'FFmpeg/FFmpeg'}]]
+    .map(([name,args],id)=>JSON.stringify({jsonrpc:'2.0',id,method:'tools/call',params:{name,arguments:args}})).join('\n')+'\n';
+  const proc=spawnSync(process.execPath,[fileURLToPath(new URL('./server.mjs',import.meta.url))],{
+    input,encoding:'utf8',env:{...process.env,BUILDSIFT_OFFLINE:'1',BUILDSIFT_CACHE:'./unused-test-cache/catalog.json'}});
+  assert.equal(proc.status,0,proc.stderr);
+  const rows=proc.stdout.trim().split('\n').map(JSON.parse).sort((a,b)=>a.id-b.id);
+  const [search,card]=rows.map(r=>JSON.parse(r.result.content[0].text));
+  const ffmpeg=search.candidates.find(r=>r.name==='FFmpeg/FFmpeg');
+  assert.ok(ffmpeg.unconfirmed.includes('telugu'));
+  assert.equal(card.sha,ffmpeg.snapshot);
+  assert.ok(card.needsVerification.includes('license'));
 });
 
 test('scheduled star counts use consecutive UTC dates and ignore same-day retries',async()=>{

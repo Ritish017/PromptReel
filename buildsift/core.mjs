@@ -12,7 +12,8 @@ export async function json(url) {
   const headers = {'User-Agent':'BuildSift', Accept:'application/json'};
   if (new URL(url).hostname === 'api.github.com' && process.env.GITHUB_TOKEN)
     headers.Authorization = 'Bearer ' + process.env.GITHUB_TOKEN;
-  const res = await fetch(url, {headers, signal:AbortSignal.timeout(20000), redirect:'error'});
+  if (process.env.BUILDSIFT_OFFLINE === '1') throw Error('Offline mode');
+  const res = await fetch(url, {headers, signal:AbortSignal.timeout(8000), redirect:'error'});
   if (!res.ok) throw Error(new URL(url).hostname + ' returned HTTP ' + res.status);
   return res.json();
 }
@@ -42,11 +43,18 @@ export async function refresh(previous, get=json, now=Date.now()) {
           trendingAt:view==='daily' ? now : old.trendingAt});
       }
       feeds[view]=now;
-    } catch(e) { errors.push(view+' - '+e.message); }
+    } catch(e) { errors.push(view+' — '+e.message); }
   }
   return {items:[...items.values()],feeds,errors};
 }
-const words = s => [...new Set(s.toLowerCase().match(/[\p{L}\p{N}+#]+/gu) ?? [])];
+const synonyms = new Map([
+  ['captions','subtitles'],['caption','subtitles'],['subtitle','subtitles'],
+  ['transcribe','transcription'],['transcribing','transcription'],['asr','transcription'],
+  ['videos','video'],['reels','video'],['reel','video'],['editor','editing'],
+  ['render','rendering'],['exporting','export'],['tests','testing'],['test','testing']
+]);
+const words = s => [...new Set((s.toLowerCase().match(/[\p{L}\p{M}\p{N}+#]+/gu) ?? [])
+  .map(token=>synonyms.get(token) ?? token))];
 export async function discover(query,catalog,get=json) {
   if(typeof query!=='string' || !query.trim() || query.length>200) throw Error('Supply a short capability query');
   const candidates=new Map(catalog.items.filter(r=>!r.inactive).map(r=>[r.name.toLowerCase(),r]));
@@ -62,9 +70,10 @@ export async function discover(query,catalog,get=json) {
   const terms=words(query);
   const hits=[...candidates.values()].map(r=>{
     const tokens=new Set(words([r.name,r.desc,r.lang,...(r.topics??[])].join(' ')));
-    return {...r,matched:terms.filter(t=>tokens.has(t))};
+    return {...r,matched:terms.filter(t=>tokens.has(t)),unconfirmed:terms.filter(t=>!tokens.has(t))};
   }).filter(r=>r.liveMatch || r.matched.length)
-    .sort((a,b)=>b.matched.length-a.matched.length || Number(!!b.liveMatch)-Number(!!a.liveMatch) || b.stars-a.stars);
+    .sort((a,b)=>b.matched.length-a.matched.length || Number(!!b.liveMatch)-Number(!!a.liveMatch) ||
+      (b.stars??0)-(a.stars??0) || a.name.localeCompare(b.name));
   return {candidates:hits.slice(0,12),searchError,feedErrors:catalog.errors,feedCheckedAt:catalog.feeds};
 }
 const api='https://api.github.com/repos/';
